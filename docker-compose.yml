@@ -1,0 +1,38 @@
+version: "3.9"
+
+services:
+  # One-shot scan — runs and exits
+  scanner:
+    build: .
+    environment:
+      - RUN_ONCE=1
+      - SAVE_DIR=/results
+      - SCANNER_TOP_N=20
+      - SCANNER_MOAT_THRESHOLD=70
+      - SCANNER_OUTPUT_FORMAT=json
+      # Optional cloud push:
+      # - S3_BUCKET=your-bucket
+      # - GCS_BUCKET=your-bucket
+      # - WEBHOOK_URL=https://hooks.slack.com/...
+    volumes:
+      - ./results:/results
+    profiles: [scan]
+
+  # Continuous scheduler — runs every N hours
+  scheduler:
+    build: .
+    command: python scheduler.py --interval 24
+    environment:
+      - SAVE_DIR=/results
+      - SCANNER_TOP_N=20
+      - SCANNER_MOAT_THRESHOLD=70
+      # - S3_BUCKET=your-bucket
+      # - WEBHOOK_URL=https://hooks.slack.com/...
+    volumes:
+      - ./results:/results
+    restart: unless-stopped
+    profiles: [schedule]
+
+# Usage:
+#   One scan:    docker compose --profile scan up
+#   Scheduled:   docker compose --profile schedule up -d

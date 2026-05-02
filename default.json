@@ -1,0 +1,12 @@
+{
+  "min_market_cap_b": 10,
+  "min_avg_volume_m": 5,
+  "moat_threshold": 70,
+  "top_n": 20,
+
+  "_comment_tickers": "Remove this key to use the built-in universe of ~100 tickers",
+  "_tickers_example": ["AAPL", "MSFT", "GOOGL", "V", "MA", "NOW"],
+
+  "_comment_save": "Set save_dir to auto-save reports locally",
+  "save_dir": "./results"
+}
