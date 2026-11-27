@@ -1,9 +1,9 @@
-yfinance>=0.2.40
-pandas>=2.0.0
-numpy>=1.24.0
-requests>=2.31.0
+yfinance==1.8.0
+pandas==3.1.1
+numpy==2.5.5
+requests==2.34.2
 
 # Cloud integrations (install only what you need)
-# boto3>=1.34.0              # AWS S3, Lambda
-# google-cloud-storage>=2.16 # GCP Cloud Storage
-# google-cloud-secret-manager>=2.20  # GCP secrets
+# boto3==1.34.0              # AWS S3, Lambda
+# google-cloud-storage==2.16.0  # GCP Cloud Storage
+# google-cloud-secret-manager==2.20.0  # GCP secrets

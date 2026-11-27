@@ -1,14 +1,15 @@
 """
 Equity Scanner — Core screening engine
-Implements the 8-step moat-based stock screening system.
+Implements the moat-based stock screening system (moat, valuation, and momentum filters).
 Data source: yfinance (free, no API key required for basic use)
 """
 
 import logging
 import json
 import math
+import time
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Callable, Optional, TypeVar
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -17,6 +18,31 @@ import pandas as pd
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+
+def fetch_with_retry(fn: Callable[[], T], what: str, attempts: int = 3,
+                     backoff_s: float = 2.0) -> T:
+    """Call a yfinance fetch, retrying transient failures with backoff.
+
+    yfinance is a free, rate-limited endpoint: a single dropped request
+    should not kill a whole scan. Retries are bounded (default 3 attempts,
+    2s / 4s backoff) and the last exception is re-raised so a real
+    failure is still loud instead of silently returning empty data.
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - retry, then re-raise
+            last_exc = e
+            if attempt < attempts:
+                wait = backoff_s * (2 ** (attempt - 1))
+                logger.warning(f"{what}: attempt {attempt}/{attempts} failed "
+                               f"({e}); retrying in {wait:.0f}s")
+                time.sleep(wait)
+    raise last_exc  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------
@@ -49,6 +75,38 @@ class EquityScanner:
         self.moat_threshold = config.get("moat_threshold", 70)
         self.top_n = config.get("top_n", 20)
         self.tickers = config.get("tickers", UNIVERSE_TICKERS)
+        # Small in-memory cache for this run: one yf.Ticker object per
+        # symbol, one SPY history fetch per run (previously SPY was
+        # re-fetched for every ticker in passes_momentum), and one
+        # price-history fetch per symbol. yfinance objects are cheap
+        # to cache; the network calls behind them are not.
+        self._ticker_cache: dict[str, yf.Ticker] = {}
+        self._history_cache: dict[str, pd.DataFrame] = {}
+        # NB: named *_cache, not _spy_history — that name is the method
+        # below, and an instance attribute with the same name would
+        # shadow it (this shipped once as exactly that bug: momentum
+        # silently returned False for every ticker).
+        self._spy_history_cache: Optional[pd.DataFrame] = None
+
+    def _ticker(self, ticker: str) -> yf.Ticker:
+        if ticker not in self._ticker_cache:
+            self._ticker_cache[ticker] = yf.Ticker(ticker)
+        return self._ticker_cache[ticker]
+
+    def _history(self, ticker: str, period: str) -> pd.DataFrame:
+        key = f"{ticker}:{period}"
+        if key not in self._history_cache:
+            self._history_cache[key] = fetch_with_retry(
+                lambda: self._ticker(ticker).history(period=period),
+                f"{ticker} history ({period})")
+        return self._history_cache[key]
+
+    def _spy_history(self, period: str = "6mo") -> pd.DataFrame:
+        if self._spy_history_cache is None:
+            self._spy_history_cache = fetch_with_retry(
+                lambda: self._ticker("SPY").history(period=period),
+                "SPY history (6mo)")
+        return self._spy_history_cache
 
     # ------------------------------------------------------------------
     # Step 1: Universe Filter
@@ -60,8 +118,8 @@ class EquityScanner:
 
         for i, ticker in enumerate(self.tickers):
             try:
-                t = yf.Ticker(ticker)
-                info = t.info
+                t = self._ticker(ticker)
+                info = fetch_with_retry(lambda: t.info, f"{ticker} info")
 
                 market_cap = info.get("marketCap", 0) or 0
                 avg_volume = info.get("averageVolume", 0) or 0
@@ -106,10 +164,13 @@ class EquityScanner:
         ticker = stock["ticker"]
 
         try:
-            t = yf.Ticker(ticker)
-            financials = t.financials          # annual P&L
-            balance_sheet = t.balance_sheet    # annual BS
-            cashflow = t.cashflow              # annual CF
+            t = self._ticker(ticker)
+            financials = fetch_with_retry(lambda: t.financials,
+                                          f"{ticker} financials")   # annual P&L
+            balance_sheet = fetch_with_retry(lambda: t.balance_sheet,
+                                             f"{ticker} balance sheet")  # annual BS
+            cashflow = fetch_with_retry(lambda: t.cashflow,
+                                        f"{ticker} cashflow")        # annual CF
         except Exception as e:
             logger.debug(f"{ticker}: could not fetch financials: {e}")
             stock["moat_score"] = 0
@@ -196,15 +257,15 @@ class EquityScanner:
     def passes_momentum(self, stock: dict) -> bool:
         ticker = stock["ticker"]
         try:
-            hist = yf.Ticker(ticker).history(period="1y")
+            hist = self._history(ticker, "1y")
             if hist.empty or len(hist) < 50:
                 return False
 
             current_price = hist["Close"].iloc[-1]
             ma200 = hist["Close"].tail(200).mean() if len(hist) >= 200 else hist["Close"].mean()
 
-            # Price vs S&P 500 over 6m
-            spy = yf.Ticker("SPY").history(period="6mo")
+            # Price vs S&P 500 over 6m (SPY fetched once per run, cached)
+            spy = self._spy_history()
             spy_ret = (spy["Close"].iloc[-1] / spy["Close"].iloc[0]) - 1
             stock_6m = hist["Close"].tail(126)
             stock_ret = (stock_6m.iloc[-1] / stock_6m.iloc[0]) - 1 if len(stock_6m) > 0 else 0
@@ -508,7 +569,10 @@ class EquityScanner:
                 "net_debt_ebitda": fmt_x(stock.get("net_debt_ebitda")),
             },
             "valuation": {
-                "fcf_yield": f"{stock.get('fcf_yield', 0) or 0:.1f}%",
+                # Plain number, no "%" — every reporter appends its own
+                # "%". (This shipped once as "2.8%%": the "%" here plus
+                # the reporter's "%".)
+                "fcf_yield": f"{stock.get('fcf_yield', 0) or 0:.1f}",
                 "peg_ratio": stock.get("peg_ratio"),
                 "ev_ebitda": fmt_x(stock.get("ev_ebitda")),
             },

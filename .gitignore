@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.env
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Outputs (generated locally, not committed)
+results/
+report_*.json
+report_*.md
+report_*.html
+latest.json
+latest.html
+lambda_handler.py
+cloudbuild.yaml
+deploy_gcp.sh

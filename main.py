@@ -8,6 +8,7 @@ Usage:
   python main.py --output markdown        # output Markdown
   python main.py --output html > out.html # output HTML
   python main.py --config config/custom.json
+  python main.py --tickers AAPL,MSFT,V   # quick run on a few tickers
   python main.py --save results/          # auto-save all formats to directory
 
 Environment variables (override config):
@@ -26,8 +27,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from src.scanner import EquityScanner
-from src.reporter import (
+from scanner import EquityScanner
+from reporter import (
     print_terminal_report,
     generate_json_report,
     generate_markdown_report,
@@ -85,6 +86,9 @@ def main() -> None:
         description="Equity Scanner — find high-quality stock buying opportunities"
     )
     parser.add_argument("--config", help="Path to JSON config file")
+    parser.add_argument("--tickers", metavar="AAPL,MSFT,...",
+                        help="Comma-separated tickers to scan (overrides the "
+                             "built-in universe and SCANNER_TICKERS)")
     parser.add_argument(
         "--output",
         choices=["terminal", "json", "markdown", "html"],
@@ -99,6 +103,8 @@ def main() -> None:
     setup_logging(args.verbose)
 
     config = load_config(args.config)
+    if args.tickers:
+        config["tickers"] = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     scanner = EquityScanner(config)

@@ -22,8 +22,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from src.scanner import EquityScanner
-from src.reporter import generate_json_report, generate_html_report, generate_markdown_report
+from scanner import EquityScanner
+from reporter import generate_json_report, generate_html_report, generate_markdown_report
 from main import load_config
 
 logger = logging.getLogger(__name__)
@@ -136,11 +136,16 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Equity Scanner Scheduler")
     parser.add_argument("--config", help="Config JSON path")
+    parser.add_argument("--tickers", metavar="AAPL,MSFT,...",
+                        help="Comma-separated tickers to scan (overrides the "
+                             "built-in universe and SCANNER_TICKERS)")
     parser.add_argument("--interval", type=float, default=24.0, help="Hours between runs (default 24)")
     parser.add_argument("--once", action="store_true", help="Run once and exit (for Lambda/Cloud Run)")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    if args.tickers:
+        cfg["tickers"] = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
 
     if args.once or os.getenv("RUN_ONCE") == "1":
         results = run_once(cfg)
