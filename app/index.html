@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Wide Moat — Quality Stock Screener</title>
+<style>
+  :root{--green:#00C805;--red:#FF5000;--bg:#000;--surface:#0e0e0e;--card:#161616;--border:#262626;--text:#fff;--muted:#9a9a9a;--gold:#FFB000}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  header{position:sticky;top:0;background:rgba(0,0,0,.92);border-bottom:1px solid var(--border);padding:14px 20px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;z-index:10}
+  header h1{font-size:20px;letter-spacing:-.5px}
+  header h1 span{color:var(--green)}
+  header p{color:var(--muted);font-size:13px}
+  #search{margin-left:auto;padding:10px 14px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--text);width:260px;font-size:14px;outline:none}
+  #search:focus{border-color:var(--green)}
+  main{max-width:1100px;margin:0 auto;padding:20px}
+  .meta{color:var(--muted);font-size:13px;margin-bottom:16px;line-height:1.5}
+  .meta b{color:var(--text)}
+  .tabs{display:flex;gap:8px;margin-bottom:16px}
+  .tabs button{background:var(--surface);color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:8px 16px;cursor:pointer;font-size:14px}
+  .tabs button.active{background:var(--text);color:#000;border-color:var(--text)}
+  .row{display:flex;align-items:center;gap:14px;padding:16px 12px;border-bottom:1px solid var(--border);cursor:pointer}
+  .row:hover{background:var(--surface)}
+  .rank{color:var(--muted);width:28px;font-size:14px}
+  .tick{font-weight:700;font-size:17px}
+  .name{color:var(--muted);font-size:13px}
+  .score{margin-left:auto;text-align:right}
+  .score b{font-size:20px}
+  .score small{display:block;color:var(--muted);font-size:12px}
+  .star{background:none;border:none;color:var(--gold);font-size:20px;cursor:pointer}
+  .star.off{color:#444}
+  .pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700}
+  .pill.wide{background:var(--green);color:#000}
+  .pill.narrow{background:#2a2a2a;color:#ccc}
+  #detail{display:none}
+  #detail .back{background:none;border:1px solid var(--border);color:var(--text);border-radius:999px;padding:8px 16px;cursor:pointer;margin-bottom:16px}
+  .hero{display:flex;gap:24px;flex-wrap:wrap;align-items:center}
+  .hero .price{font-size:44px;font-weight:700;letter-spacing:-1px}
+  .hero .sub{color:var(--muted);font-size:14px;margin-top:4px}
+  .ring{width:140px;height:140px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;border:8px solid var(--green);flex-shrink:0}
+  .ring b{font-size:34px}
+  .ring span{font-size:12px;color:var(--muted)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:20px 0}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px}
+  .card h3{font-size:13px;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:.5px}
+  .card .big{font-size:24px;font-weight:700}
+  .bar{height:8px;background:#262626;border-radius:99px;margin:8px 0 4px;overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--green)}
+  .barrow{display:flex;justify-content:space-between;font-size:13px;padding:6px 0}
+  .barrow span:first-child{color:var(--muted)}
+  canvas{width:100%;height:180px;background:var(--card);border:1px solid var(--border);border-radius:14px}
+  table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+  td,th{padding:8px 4px;border-bottom:1px solid var(--border);text-align:left}
+  td:last-child,th:last-child{text-align:right}
+  th{color:var(--muted);font-weight:500}
+  .dcf label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+  .dcf input{width:100%;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:15px}
+  .dcf button{margin-top:14px;background:var(--green);color:#000;border:none;border-radius:999px;padding:12px 22px;font-weight:700;cursor:pointer;font-size:15px}
+  .note{color:var(--muted);font-size:12px;line-height:1.6;margin-top:20px}
+  .err{background:#3a0d0d;border:1px solid var(--red);padding:16px;border-radius:12px;margin:16px 0}
+  footer{color:var(--muted);font-size:12px;text-align:center;padding:30px 10px;line-height:1.6}
+</style>
+</head>
+<body>
+<header>
+  <h1>Wide <span>Moat</span></h1>
+  <p>Quality stocks, ranked by moat — not momentum</p>
+  <input id="search" type="search" placeholder="Search ticker or company…" autocomplete="off">
+</header>
+<main>
+  <div id="list-view">
+    <p class="meta" id="meta"></p>
+    <div class="tabs">
+      <button class="active" data-filter="all">Leaderboard</button>
+      <button data-filter="watch">★ Watchlist</button>
+      <button data-filter="wide">Wide moat (80+)</button>
+    </div>
+    <div id="rows"></div>
+  </div>
+  <div id="detail"></div>
+  <p class="note">Wide Moat Score = Financial 60 (ROIC 15, FCF 15, Growth 10, Fortress 10, Margin 10 — sector-relative) + Structural 40 (dominance 15, switching 10, scale/capex barrier 10, intangibles 5). Structural scores are curated judgment, shown with their basis on each stock page — not computed from filings. Data: yfinance + <code>structural_ratings.json</code>. Not investment advice.</p>
+</main>
+<footer>Wide Moat — open source. Run <code>python scripts/generate_app_data.py</code> to refresh <code>app/data/scan.json</code> from live data.<br>See DEPLOY.md for macOS and Windows 11 setup.</footer>
+<script>
+let DATA=null, FILTER="all";
+const watch = new Set(JSON.parse(localStorage.getItem("wm-watch")||"[]"));
+function saveWatch(){localStorage.setItem("wm-watch",JSON.stringify([...watch]));}
+function grade(s){return s>=80?"Wide":s>=65?"Narrow":"No moat";}
+function pill(s){return `<span class="pill ${s>=80?"wide":"narrow"}">${grade(s)}</span>`;}
+async function load(){
+  try{
+    const r=await fetch("data/scan.json");
+    if(!r.ok) throw new Error("scan.json not found ("+r.status+") — run: python scripts/generate_app_data.py");
+    DATA=await r.json();
+  }catch(e){
+    document.getElementById("rows").innerHTML=`<div class="err"><b>Could not load scan data.</b><br>${e.message}<br><br>From the repo root, run:<br><code>python scripts/generate_app_data.py --tickers ASML,TSM,ADBE,INTU,V,NVDA</code><br>then reload this page (serve with <code>python -m http.server</code> in the <code>app/</code> folder — opening the file directly blocks fetch in some browsers).</div>`;
+    return;
+  }
+  document.getElementById("meta").innerHTML=
+    `<b>${DATA.count} stocks</b> · generated ${DATA.generated_at} · ${DATA.method||""}`;
+  render();
+}
+function visible(){
+  const q=(document.getElementById("search").value||"").toLowerCase();
+  return DATA.stocks.filter(s=>{
+    if(FILTER==="watch"&&!watch.has(s.ticker))return false;
+    if(FILTER==="wide"&&(s.scores.moat||0)<80)return false;
+    if(q&&!(s.ticker.toLowerCase().includes(q)||(s.name||"").toLowerCase().includes(q)))return false;
+    return true;
+  });
+}
+function render(){
+  const el=document.getElementById("rows");
+  const list=visible();
+  el.innerHTML=list.length?list.map((s,i)=>{
+    const m=s.scores.moat||0;
+    return `<div class="row" onclick="show('${s.ticker}')">
+      <span class="rank">#${i+1}</span>
+      <button class="star ${watch.has(s.ticker)?"":"off"}" onclick="event.stopPropagation();toggleWatch('${s.ticker}')">★</button>
+      <div><div class="tick">${s.ticker}</div><div class="name">${s.name||""} · ${s.sector||""}</div></div>
+      ${pill(m)}
+      <div class="score"><b>${m}</b><small>fin ${s.scores.financial??"—"} + struct ${s.scores.structural??"—"}</small></div>
+    </div>`;
+  }).join(""):`<p class="meta">Nothing here yet — try a different filter, or star a stock to add it to your watchlist.</p>`;
+  document.getElementById("list-view").style.display="block";
+  document.getElementById("detail").style.display="none";
+}
+function toggleWatch(t){watch.has(t)?watch.delete(t):watch.add(t);saveWatch();render();}
+function show(t){
+  const s=DATA.stocks.find(x=>x.ticker===t); if(!s)return;
+  const m=s.scores.moat||0, st=s.structural||{}, parts=st.parts||{};
+  const hist=s.price_history||{dates:[],closes:[]};
+  const d=document.getElementById("detail");
+  d.innerHTML=`
+    <button class="back" onclick="render()">← Leaderboard</button>
+    <div class="hero">
+      <div><div style="font-size:22px;font-weight:700">${s.ticker} — ${s.name||""}</div>
+      <div class="price">$${s.current_price??"—"}</div>
+      <div class="sub">${s.sector||""} · ${s.market_cap||""} · ${pill(m)}</div></div>
+      <div class="ring"><b>${m}</b><span>Wide Moat Score</span></div>
+    </div>
+    <canvas id="chart" width="900" height="180"></canvas>
+    <div class="grid">
+      <div class="card"><h3>Financial / 60</h3><div class="big">${s.scores.financial??"—"}</div>
+        <div class="barrow"><span>ROIC (15)</span><span>${s.moat_components.roic_score}</span></div><div class="bar"><i style="width:${s.moat_components.roic_score}%"></i></div>
+        <div class="barrow"><span>FCF (15)</span><span>${s.moat_components.fcf_score}</span></div><div class="bar"><i style="width:${s.moat_components.fcf_score}%"></i></div>
+        <div class="barrow"><span>Growth (10)</span><span>${s.moat_components.revenue_score}</span></div><div class="bar"><i style="width:${s.moat_components.revenue_score}%"></i></div>
+        <div class="barrow"><span>Fortress (10)</span><span>${s.moat_components.balance_sheet_score}</span></div><div class="bar"><i style="width:${s.moat_components.balance_sheet_score}%"></i></div>
+        <div class="barrow"><span>Margin, sector-relative (10)</span><span>${s.moat_components.gross_margin_score}</span></div><div class="bar"><i style="width:${s.moat_components.gross_margin_score}%"></i></div>
+      </div>
+      <div class="card"><h3>Structural / 40 — judgment</h3><div class="big">${s.scores.structural??"—"}</div>
+        <div class="barrow"><span>Dominance (15)</span><span>${parts.dominance??"—"}</span></div><div class="bar"><i style="width:${((parts.dominance||0)/15*100)}%"></i></div>
+        <div class="barrow"><span>Switching costs (10)</span><span>${parts.switching??"—"}</span></div><div class="bar"><i style="width:${((parts.switching||0)/10*100)}%"></i></div>
+        <div class="barrow"><span>Scale / capex barrier (10)</span><span>${parts.scale??"—"}</span></div><div class="bar"><i style="width:${((parts.scale||0)/10*100)}%"></i></div>
+        <div class="barrow"><span>Intangibles / IP (5)</span><span>${parts.intangibles??"—"}</span></div><div class="bar"><i style="width:${((parts.intangibles||0)/5*100)}%"></i></div>
+        <p style="font-size:13px;color:var(--muted);margin-top:10px">${st.basis||""}</p>
+        <p style="font-size:12px;color:var(--muted)">Rated: ${st.rated?"yes":"no — neutral 20/40 pending review"}</p>
+      </div>
+      <div class="card"><h3>Fundamentals</h3><table>
+        <tr><td>ROIC</td><td>${s.metrics.roic}</td></tr>
+        <tr><td>Gross margin</td><td>${s.metrics.gross_margin}</td></tr>
+        <tr><td>Revenue growth</td><td>${s.metrics.revenue_growth_3y_avg}</td></tr>
+        <tr><td>FCF margin</td><td>${s.metrics.fcf_margin}</td></tr>
+        <tr><td>Net debt / EBITDA</td><td>${s.metrics.net_debt_ebitda}</td></tr>
+        <tr><td>FCF yield</td><td>${s.valuation.fcf_yield}%</td></tr>
+        <tr><td>PEG</td><td>${s.valuation.peg_ratio??"—"}</td></tr>
+        <tr><td>EV / EBITDA</td><td>${s.valuation.ev_ebitda}</td></tr>
+      </table></div>
+      <div class="card dcf"><h3>DCF — quick fair value</h3>
+        <label>Current FCF per share ($)</label><input id="dcf-fcf" type="number" step="0.01" value="5">
+        <label>Growth, years 1–5 (%)</label><input id="dcf-g" type="number" step="0.1" value="10">
+        <label>Terminal growth (%)</label><input id="dcf-t" type="number" step="0.1" value="3">
+        <label>Discount rate (%)</label><input id="dcf-r" type="number" step="0.1" value="9">
+        <button onclick="dcf()">Calculate fair value</button>
+        <div id="dcf-out" style="margin-top:12px;font-size:18px"></div>
+        <p style="font-size:12px;color:var(--muted);margin-top:8px">Simplified 2-stage DCF. Enter the company's real FCF/share from its filings — the default $5 is a placeholder, not data.</p>
+      </div>
+    </div>
+    <div class="card"><h3>Dividends (last 12 payments)</h3>
+      ${(s.dividends&&s.dividends.length)?`<table>${s.dividends.map(x=>`<tr><td>${x.date}</td><td>$${x.amount}</td></tr>`).join("")}</table>`:"<p style='color:var(--muted);font-size:14px'>No dividends in the data (buybacks may be the return mechanism).</p>"}
+    </div>`;
+  document.getElementById("list-view").style.display="none";
+  d.style.display="block";
+  drawChart(hist.closes);
+}
+function drawChart(closes){
+  const c=document.getElementById("chart"); if(!c||!closes.length)return;
+  const x=c.getContext("2d"), W=c.width, H=c.height;
+  x.clearRect(0,0,W,H);
+  const mn=Math.min(...closes), mx=Math.max(...closes), rg=(mx-mn)||1;
+  x.strokeStyle="#00C805"; x.lineWidth=2; x.beginPath();
+  closes.forEach((v,i)=>{const px=i/(closes.length-1)*W, py=H-8-((v-mn)/rg)*(H-16); i?x.lineTo(px,py):x.moveTo(px,py);});
+  x.stroke();
+  const first=closes[0], last=closes[closes.length-1];
+  x.fillStyle=last>=first?"#00C805":"#FF5000";
+  x.font="14px sans-serif";
+  x.fillText(`${((last/first-1)*100).toFixed(1)}% over period`,10,20);
+}
+function dcf(){
+  const f=parseFloat(document.getElementById("dcf-fcf").value)||0;
+  const g=(parseFloat(document.getElementById("dcf-g").value)||0)/100;
+  const t=(parseFloat(document.getElementById("dcf-t").value)||0)/100;
+  const r=(parseFloat(document.getElementById("dcf-r").value)||9)/100;
+  let pv=0, cf=f;
+  for(let y=1;y<=5;y++){cf*= (1+g); pv+=cf/Math.pow(1+r,y);}
+  const tv=cf*(1+t)/(r-t);
+  pv+=tv/Math.pow(1+r,5);
+  document.getElementById("dcf-out").innerHTML=`Fair value ≈ <b style="color:#00C805">$${pv.toFixed(2)}</b> / share`;
+}
+document.getElementById("search").addEventListener("input",render);
+document.querySelectorAll(".tabs button").forEach(b=>b.addEventListener("click",()=>{
+  document.querySelectorAll(".tabs button").forEach(x=>x.classList.remove("active"));
+  b.classList.add("active"); FILTER=b.dataset.filter; render();
+}));
+load();
+</script>
+</body>
+</html>

@@ -81,8 +81,14 @@ def print_terminal_report(results: list[dict], run_timestamp: str) -> None:
         print(f"     {'vs 200-day MA':<25} {momentum['price_vs_ma200_pct']:<12}  {'RS vs SPY 6m':<20} {momentum['rs_vs_spy_6m']}")
         print()
 
-        # Moat breakdown
-        print(f"     {BOLD}Moat Components{RESET}  (ROIC {components['roic_score']}  ·  GrossMargin {components['gross_margin_score']}  "
+        print(f"     {BOLD}Moat Components{RESET}  (Financial {scores.get('financial')} /60  ·  Structural {scores.get('structural')} /40)")
+        struct = stock.get("structural", {})
+        if struct:
+            parts = struct.get("parts") or {}
+            print(f"     {DIM}Structural: dominance {parts.get('dominance')}/15 · switching {parts.get('switching')}/10 · "
+                  f"scale {parts.get('scale')}/10 · intangibles {parts.get('intangibles')}/5 — {struct.get('basis','')}{RESET}")
+            print(f"     {DIM}Note: structural scores are curated judgment, not computed from filings.{RESET}")
+        print(f"     {BOLD}Financial Components{RESET}  (ROIC {components['roic_score']}  ·  GrossMargin {components['gross_margin_score']}  "
               f"·  Revenue {components['revenue_score']}  ·  FCF {components['fcf_score']}  ·  BS {components['balance_sheet_score']})")
         print(f"\n     {sep}\n")
 

@@ -1,7 +1,13 @@
 """
 Equity Scanner — Core screening engine
-Implements the moat-based stock screening system (moat, valuation, and momentum filters).
-Data source: yfinance (free, no API key required for basic use)
+Implements the moat-based stock screening system.
+Wide Moat Score = Financial 60 + Structural 40. Financial: ROIC 15,
+FCF 15, Growth 10, Fortress 10, Margin 10 (sector-relative). Structural:
+dominance 15, switching costs 10, scale/capex barrier 10, intangibles 5
+(curated judgment in structural_ratings.json).
+Data source: SEC EDGAR company-facts (10 years, free, no API key)
+first, yfinance as a fallback (only ~4 years of annual statements).
+See edgar.py for the extraction rules.
 """
 
 import logging
@@ -60,7 +66,41 @@ UNIVERSE_TICKERS = [
     "IDXX", "ISRG", "SHW", "ECL", "APH", "FICO", "FTNT", "ANSS", "TDG",
     "ROP", "CTAS", "VRSK", "CPRT", "FAST", "ODFL", "WST", "EW", "POOL",
     "PAYC", "MPWR", "ANET", "KLAC", "LRCX", "MCHP", "ADI", "SNPS", "CDNS",
+    "ASML", "TSM", "ORCL", "SHOP", "UBER", "PLTR",
 ]
+
+# ---------------------------------------------------------------------------
+# Structural moat ratings — curated judgment, NOT computed from filings.
+# Each entry: dominance (0-15), switching (0-10), scale/capex barrier
+# (0-10), intangibles/IP/network (0-5). Total is out of 40.
+# See structural_ratings.json for the full table with basis text.
+# Unrated tickers get a neutral 20/40 pending review.
+# ---------------------------------------------------------------------------
+def load_structural_ratings(path=None):
+    import os as _os
+    if path is None:
+        path = _os.path.join(_os.path.dirname(__file__), "structural_ratings.json")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+STRUCTURAL_RATINGS = load_structural_ratings()
+
+
+def structural_score(ticker):
+    """Return (total/40, parts dict, basis, rated bool) for a ticker."""
+    r = STRUCTURAL_RATINGS.get(ticker)
+    if not r:
+        return 20, {"dominance": 10, "switching": 5, "scale": 3, "intangibles": 2}, \
+            "Not yet rated — neutral 20/40 pending review.", False
+    parts = {"dominance": r["dominance"], "switching": r["switching"],
+             "scale": r["scale"], "intangibles": r["intangibles"]}
+    total = sum(parts.values())
+    return total, parts, r.get("basis", ""), True
+
 
 
 class EquityScanner:
@@ -87,6 +127,7 @@ class EquityScanner:
         # shadow it (this shipped once as exactly that bug: momentum
         # silently returned False for every ticker).
         self._spy_history_cache: Optional[pd.DataFrame] = None
+        self._fx_cache: dict[str, float] = {}
 
     def _ticker(self, ticker: str) -> yf.Ticker:
         if ticker not in self._ticker_cache:
@@ -107,6 +148,49 @@ class EquityScanner:
                 lambda: self._ticker("SPY").history(period=period),
                 "SPY history (6mo)")
         return self._spy_history_cache
+
+    def _fx_rate(self, from_ccy: str, to_ccy: str) -> float:
+        """FX rate to convert 1 unit of from_ccy into to_ccy.
+
+        Needed because some filers report in a different currency than
+        the trading currency (TSM: financials in TWD, ADR trades in USD;
+        ASML: financials in EUR, shares trade in USD). Without this,
+        FCF / market-cap mixes currencies and the FCF yield is nonsense
+        (TSM looked like a ~54% FCF yield). Ratios within one set of
+        statements (margins, ROIC) are currency-invariant and need no
+        conversion. Returns 1.0 on failure and logs a warning.
+        """
+        if not from_ccy or not to_ccy or from_ccy == to_ccy:
+            return 1.0
+        key = f"{from_ccy}->{to_ccy}"
+        if key in self._fx_cache:
+            return self._fx_cache[key]
+        rate = 1.0
+        try:
+            fx = fetch_with_retry(
+                lambda: yf.Ticker(f"{from_ccy}{to_ccy}=X").history(period="5d"),
+                f"FX {from_ccy}{to_ccy}")
+            if fx is not None and not fx.empty:
+                rate = float(fx["Close"].iloc[-1])
+        except Exception as e:
+            logger.warning(f"FX {key} unavailable ({e}); using 1.0")
+        self._fx_cache[key] = rate
+        return rate
+
+    @staticmethod
+    def _value_at(df, labels, col=0):
+        """First non-null value for any of labels in column col, or None."""
+        if df is None or df.empty:
+            return None
+        for lab in labels:
+            if lab in df.index:
+                try:
+                    v = df.loc[lab].iloc[col]
+                    if v is not None and not (isinstance(v, float) and math.isnan(v)):
+                        return float(v)
+                except Exception:
+                    continue
+        return None
 
     # ------------------------------------------------------------------
     # Step 1: Universe Filter
@@ -152,60 +236,132 @@ class EquityScanner:
         logger.info(f"Universe after Step 1 filter: {len(results)} stocks")
         return results
 
+    def _edgar_frames(self, ticker):
+        """10-year annual statements from SEC EDGAR, in yfinance format.
+
+        Returns (financials, balance_sheet, cashflow, currency) with
+        columns most-recent-first, or None if EDGAR has <5 years of
+        revenue for this ticker (caller falls back to yfinance).
+        """
+        try:
+            import edgar as _edgar
+            data = _edgar.extract_annuals(ticker)
+        except Exception as e:
+            logger.debug(f"{ticker}: EDGAR unavailable ({e}); using yfinance")
+            return None
+        if not data:
+            return None
+        years = data["years"]
+        cols = list(reversed(years))  # most recent first, like yfinance
+
+        def df_for(pairs):
+            rows = {}
+            for label, key in pairs:
+                rows[label] = [data[key].get(y) for y in cols]
+            return pd.DataFrame(rows, index=cols).T
+
+        financials = df_for([
+            ("Total Revenue", "revenue"), ("Gross Profit", "gross"),
+            ("Operating Income", "opinc"), ("Total Equity", "equity"),
+            ("Total Debt", "debt"), ("Cash", "cash"),
+        ])
+        balance_sheet = df_for([
+            ("Total Assets", "assets"), ("Current Liabilities", "currliab"),
+            ("Total Equity", "equity"), ("Total Debt", "debt"),
+            ("Cash", "cash"),
+        ])
+        cashflow = df_for([
+            ("Operating Cash Flow", "ocf"), ("Capital Expenditure", "capex"),
+        ])
+        return financials, balance_sheet, cashflow, data.get("currency")
+
     # ------------------------------------------------------------------
     # Step 2 & 3: Moat Score
     # ------------------------------------------------------------------
     def compute_moat_score(self, stock: dict) -> dict:
         """
-        Compute moat score 0–100 using weighted fundamentals.
-        Returns the stock dict enriched with scores and raw metrics.
+        Compute the Wide Moat Score 0-100 = Financial 60 + Structural 40.
+
+        Financial 60 (computed from filings, multi-year averages where
+        possible so one noisy year cannot dominate):
+          ROIC durability 15, FCF quality 15, Growth 10,
+          Fortress/balance sheet 10, Margin 10 (sector-relative).
+        Structural 40 (curated judgment, see structural_ratings.json):
+          Market dominance 15, Switching costs 10,
+          Scale/capex barrier 10, Intangibles/IP/network 5.
+        The structural half is judgment, not filings — it is what lets
+        a capital-intensive monopoly (ASML, TSM) outrank an asset-light
+        software company with prettier margins (ADBE, INTU).
         """
         info = stock["info"]
         ticker = stock["ticker"]
 
-        try:
-            t = self._ticker(ticker)
-            financials = fetch_with_retry(lambda: t.financials,
-                                          f"{ticker} financials")   # annual P&L
-            balance_sheet = fetch_with_retry(lambda: t.balance_sheet,
-                                             f"{ticker} balance sheet")  # annual BS
-            cashflow = fetch_with_retry(lambda: t.cashflow,
-                                        f"{ticker} cashflow")        # annual CF
-        except Exception as e:
-            logger.debug(f"{ticker}: could not fetch financials: {e}")
-            stock["moat_score"] = 0
-            return stock
+        # Primary source: 10 years from SEC EDGAR. Fallback: yfinance
+        # (~4 years). EDGAR is what makes the 10-year averages real.
+        financials = balance_sheet = cashflow = None
+        data_source = "yfinance"
+        edgar_frames = self._edgar_frames(ticker)
+        if edgar_frames is not None:
+            financials, balance_sheet, cashflow, fin_ccy = edgar_frames
+            data_source = "SEC EDGAR (10-K/20-F)"
+            stock["financial_currency"] = fin_ccy
+            stock["data_years"] = len(financials.columns)
+        if financials is None:
+            try:
+                t = self._ticker(ticker)
+                financials = fetch_with_retry(lambda: t.financials,
+                                              f"{ticker} financials")
+                balance_sheet = fetch_with_retry(lambda: t.balance_sheet,
+                                                 f"{ticker} balance sheet")
+                cashflow = fetch_with_retry(lambda: t.cashflow,
+                                            f"{ticker} cashflow")
+            except Exception as e:
+                logger.debug(f"{ticker}: could not fetch financials: {e}")
+                stock["moat_score"] = 0
+                stock["financial_score"] = 0
+                stock["structural_score"] = 0
+                return stock
+        stock["data_source"] = data_source
 
-        # --- ROIC (30%) ---
+        # --- Financial pillars (each _score_* returns 0-100) ---
         roic = self._calc_roic(info, financials, balance_sheet)
         roic_score = self._score_roic(roic)
-
-        # --- Gross Margin (25%) ---
-        gross_margin = info.get("grossMargins", None)
+        gross_margin = self._calc_gross_margin(financials)
         if gross_margin is None:
-            gross_margin = self._calc_gross_margin(financials)
-        gm_score = self._score_gross_margin(gross_margin, stock["sector"])
-
-        # --- Revenue Consistency (20%) ---
+            gross_margin = info.get("grossMargins")
+        gm_score = self._score_gross_margin(gross_margin, stock["sector"],
+                                            stock.get("industry", ""))
         rev_growth, rev_consistency = self._calc_revenue_metrics(financials)
         rev_score = self._score_revenue(rev_growth, rev_consistency)
-
-        # --- FCF Quality (15%) ---
         fcf, fcf_margin = self._calc_fcf(cashflow, financials)
         fcf_score = self._score_fcf(fcf, fcf_margin)
-
-        # --- Balance Sheet (10%) ---
         net_debt_ebitda = self._calc_leverage(info, balance_sheet, financials)
         bs_score = self._score_balance_sheet(net_debt_ebitda)
 
-        # --- Weighted total ---
-        moat_score = (
-            roic_score   * 0.30 +
-            gm_score     * 0.25 +
-            rev_score    * 0.20 +
-            fcf_score    * 0.15 +
-            bs_score     * 0.10
+        # Convert FCF into the trading currency for the FCF yield.
+        # TSM reports in TWD, ASML in EUR, both trade in USD.
+        # EDGAR already set fin_ccy above; yfinance path uses info.
+        if "fin_ccy" not in locals():
+            fin_ccy = info.get("financialCurrency")
+        trade_ccy = info.get("currency")
+        fx = self._fx_rate(fin_ccy, trade_ccy) if fin_ccy and trade_ccy else 1.0
+        stock["fx_rate"] = round(fx, 4) if fx != 1.0 else 1.0
+        stock["financial_currency"] = fin_ccy
+        if fcf is not None and fx != 1.0:
+            fcf = fcf * fx
+
+        financial_score = (
+            roic_score * 0.15 +
+            fcf_score * 0.15 +
+            rev_score * 0.10 +
+            bs_score * 0.10 +
+            gm_score * 0.10
         )
+
+        # --- Structural pillar (curated judgment) ---
+        struct_total, struct_parts, struct_basis, struct_rated = structural_score(ticker)
+
+        moat_score = financial_score + struct_total
 
         stock.update({
             "roic": roic,
@@ -220,6 +376,11 @@ class EquityScanner:
             "rev_score": round(rev_score, 1),
             "fcf_score": round(fcf_score, 1),
             "bs_score": round(bs_score, 1),
+            "financial_score": round(financial_score, 1),
+            "structural_score": struct_total,
+            "structural_parts": struct_parts,
+            "structural_basis": struct_basis,
+            "structural_rated": struct_rated,
             "moat_score": round(moat_score, 1),
         })
         return stock
@@ -352,34 +513,56 @@ class EquityScanner:
     # Helper calculations
     # ------------------------------------------------------------------
     def _calc_roic(self, info, financials, balance_sheet) -> Optional[float]:
+        """Average ROIC over up to the last 10 reported years.
+
+        Standard definition: NOPAT / invested capital, where invested
+        capital = equity + interest-bearing debt - cash. The old
+        denominator (total assets - current liabilities) punished
+        companies with large operating liabilities: ASML's customer
+        deposits and Intuit's deferred revenue inflated it, so their
+        ROIC came out at ~21% / ~14% on 4-year data while the standard
+        definition gives ~46% / ~41% over 10 years. Per-year ROIC is
+        winsorized at 100%: a buyback-distorted year with a tiny
+        equity base (Intuit 2019: 241%) must not dominate the average.
+        Falls back to the old denominator when the EDGAR equity/debt/
+        cash rows are not present (yfinance path).
+        """
         try:
-            ebit = None
-            if not financials.empty:
-                for label in ["EBIT", "Operating Income"]:
-                    if label in financials.index:
-                        ebit = financials.loc[label].iloc[0]
-                        break
-
+            if financials is None or financials.empty or balance_sheet is None or balance_sheet.empty:
+                return info.get("returnOnEquity", None)
             tax_rate = info.get("effectiveTaxRate", 0.21) or 0.21
-            nopat = ebit * (1 - tax_rate) if ebit else None
-
-            invested_capital = None
-            if not balance_sheet.empty:
-                total_assets = None
-                current_liab = None
-                for a_label in ["Total Assets"]:
-                    if a_label in balance_sheet.index:
-                        total_assets = balance_sheet.loc[a_label].iloc[0]
-                for l_label in ["Current Liabilities", "Total Current Liabilities"]:
-                    if l_label in balance_sheet.index:
-                        current_liab = balance_sheet.loc[l_label].iloc[0]
-                if total_assets and current_liab:
-                    invested_capital = total_assets - current_liab
-
-            if nopat and invested_capital and invested_capital > 0:
-                return float(nopat / invested_capital)
+            vals = []
+            ncols = min(10, financials.shape[1], balance_sheet.shape[1])
+            has_invested_rows = (
+                "Total Equity" in financials.index
+                and "Total Debt" in financials.index
+                and "Cash" in financials.index
+            )
+            for col in range(ncols):
+                ebit = self._value_at(financials, ["EBIT", "Operating Income"], col)
+                if ebit is None:
+                    continue
+                nopat = ebit * (1 - tax_rate)
+                if has_invested_rows:
+                    equity = self._value_at(financials, ["Total Equity"], col)
+                    debt = self._value_at(financials, ["Total Debt"], col) or 0
+                    cash = self._value_at(financials, ["Cash"], col) or 0
+                    if equity is None:
+                        continue
+                    invested = equity + debt - cash
+                else:
+                    total_assets = self._value_at(balance_sheet, ["Total Assets"], col)
+                    current_liab = self._value_at(
+                        balance_sheet, ["Current Liabilities", "Total Current Liabilities"], col)
+                    if total_assets is None or current_liab is None:
+                        continue
+                    invested = total_assets - current_liab
+                if invested and invested > 0:
+                    vals.append(min(nopat / invested, 1.0))
+            if vals:
+                return float(sum(vals) / len(vals))
             return info.get("returnOnEquity", None)
-        except:
+        except Exception:
             return None
 
     def _score_roic(self, roic: Optional[float]) -> float:
@@ -398,39 +581,47 @@ class EquityScanner:
         return 10.0
 
     def _calc_gross_margin(self, financials) -> Optional[float]:
+        """Average gross margin over up to the last 10 reported years."""
         try:
-            if financials.empty:
+            if financials is None or financials.empty:
                 return None
-            revenue = None
-            gross = None
-            for r in ["Total Revenue", "Revenue"]:
-                if r in financials.index:
-                    revenue = financials.loc[r].iloc[0]
-                    break
-            for g in ["Gross Profit"]:
-                if g in financials.index:
-                    gross = financials.loc[g].iloc[0]
-                    break
-            if revenue and gross and revenue > 0:
-                return float(gross / revenue)
-            return None
-        except:
+            vals = []
+            for col in range(min(10, financials.shape[1])):
+                revenue = self._value_at(financials, ["Total Revenue", "Revenue"], col)
+                gross = self._value_at(financials, ["Gross Profit"], col)
+                if revenue and gross and revenue > 0:
+                    vals.append(float(gross / revenue))
+            return float(sum(vals) / len(vals)) if vals else None
+        except Exception:
             return None
 
-    def _score_gross_margin(self, gm: Optional[float], sector: str) -> float:
+    def _score_gross_margin(self, gm: Optional[float], sector: str,
+                          industry: str = "") -> float:
+        """Gross margin scored against its sector/industry benchmark.
+
+        Absolute margins punish capital-intensive businesses: ASML at
+        ~54% and TSM at ~66% would lose to Adobe at ~89% even though
+        54% is top-tier for semiconductor equipment. Scoring against
+        the benchmark (ratio = gm / benchmark) fixes that.
+        """
         if gm is None:
             return 40.0
-        # Sector-adjusted benchmarks
-        benchmarks = {
-            "Technology": 0.60,
-            "Healthcare": 0.55,
-            "Financial Services": 0.50,
-            "Consumer Defensive": 0.40,
-            "Industrials": 0.35,
-            "Energy": 0.25,
-            "Utilities": 0.30,
-        }
-        benchmark = next((v for k, v in benchmarks.items() if k in sector), 0.40)
+        industry = industry or ""
+        if "Semiconductor" in industry:
+            benchmark = 0.50
+        elif "Software" in industry:
+            benchmark = 0.60
+        else:
+            benchmarks = {
+                "Technology": 0.55,
+                "Healthcare": 0.55,
+                "Financial Services": 0.45,
+                "Consumer Defensive": 0.40,
+                "Industrials": 0.35,
+                "Energy": 0.25,
+                "Utilities": 0.30,
+            }
+            benchmark = next((v for k, v in benchmarks.items() if k in (sector or "")), 0.40)
         ratio = gm / benchmark
         if ratio >= 1.5:
             return 100.0
@@ -443,58 +634,78 @@ class EquityScanner:
         return 25.0
 
     def _calc_revenue_metrics(self, financials) -> tuple[Optional[float], Optional[float]]:
+        """Revenue CAGR over the reported series + growth durability.
+
+        CAGR (first -> last revenue) is the rate measure. Durability
+        is the fraction of years revenue grew: a cyclical grower whose
+        revenue rises 9 years out of 10 is durable even if the growth
+        rates vary (ASML: 9/9, TSM: 8/9). The old consistency measure
+        (1 - std/mean of YoY growth) scored TSM at 0.05 — effectively
+        zero — because one down year (2023, -4.5%) made the variance
+        large relative to the mean. Variance is not fragility; a
+        revenue decline is. Durability is therefore measured by
+        positive years, not by low variance.
+        """
         try:
-            if financials.empty:
+            if financials is None or financials.empty:
                 return None, None
             for label in ["Total Revenue", "Revenue"]:
                 if label in financials.index:
                     rev_series = financials.loc[label].dropna()
                     if len(rev_series) >= 2:
                         rev_vals = rev_series.values[::-1]  # oldest first
+                        first, last = float(rev_vals[0]), float(rev_vals[-1])
+                        n = len(rev_vals) - 1
+                        cagr = (last / first) ** (1 / n) - 1 if first > 0 and last > 0 else None
                         growth_rates = [(rev_vals[i] - rev_vals[i-1]) / abs(rev_vals[i-1])
                                         for i in range(1, len(rev_vals)) if rev_vals[i-1] != 0]
-                        avg_growth = float(np.mean(growth_rates)) if growth_rates else None
-                        consistency = float(1 - np.std(growth_rates) / (abs(np.mean(growth_rates)) + 1e-6)) if growth_rates else None
-                        return avg_growth, consistency
+                        consistency = (sum(1 for g in growth_rates if g > 0) / len(growth_rates)
+                                       if growth_rates else None)
+                        return cagr, consistency
             return None, None
-        except:
+        except Exception:
             return None, None
 
     def _score_revenue(self, growth: Optional[float], consistency: Optional[float]) -> float:
         if growth is None:
             return 40.0
-        g_score = min(100, max(0, growth * 300))  # 33% growth = 100
+        g_score = min(100, max(0, growth * 400))  # 25% CAGR = 100
         c_score = min(100, max(0, (consistency or 0.5) * 100)) if consistency else 50
         return g_score * 0.6 + c_score * 0.4
 
     def _calc_fcf(self, cashflow, financials) -> tuple[Optional[float], Optional[float]]:
+        """FCF (latest year) + average FCF margin over up to 4 years.
+
+        Label fix: ASML's cash-flow statement has no "Operating Cash
+        Flow" row — it is "Cash Flow From Continuing Operating
+        Activities" (20-F/IFRS style, same for TSM). The old code
+        returned FCF=None for ASML. Capex also accepts "Purchase Of PPE".
+        """
         try:
-            if cashflow.empty:
+            if cashflow is None or cashflow.empty:
                 return None, None
-            operating_cf = None
-            capex = None
-            for o in ["Operating Cash Flow", "Total Cash From Operating Activities"]:
-                if o in cashflow.index:
-                    operating_cf = cashflow.loc[o].iloc[0]
-                    break
-            for c in ["Capital Expenditure", "Capital Expenditures"]:
-                if c in cashflow.index:
-                    capex = cashflow.loc[c].iloc[0]
-                    break
+            ocf_labels = ["Operating Cash Flow", "Total Cash From Operating Activities",
+                          "Cash Flow From Continuing Operating Activities"]
+            capex_labels = ["Capital Expenditure", "Capital Expenditures",
+                            "Purchase Of PPE", "Purchase Of Property Plant And Equipment"]
+            operating_cf = self._value_at(cashflow, ocf_labels, 0)
+            capex = self._value_at(cashflow, capex_labels, 0)
             if operating_cf is None:
                 return None, None
             capex = capex or 0
             fcf = float(operating_cf - abs(capex))
-
-            revenue = None
-            if not financials.empty:
-                for r in ["Total Revenue", "Revenue"]:
-                    if r in financials.index:
-                        revenue = financials.loc[r].iloc[0]
-                        break
-            fcf_margin = float(fcf / revenue) if revenue and revenue > 0 else None
+            # Average FCF margin across years (currency-invariant ratio)
+            margins = []
+            for col in range(min(10, cashflow.shape[1])):
+                ocf = self._value_at(cashflow, ocf_labels, col)
+                cx = self._value_at(cashflow, capex_labels, col) or 0
+                rev = self._value_at(financials, ["Total Revenue", "Revenue"], col) \
+                    if financials is not None else None
+                if ocf is not None and rev and rev > 0:
+                    margins.append(float(ocf - abs(cx)) / float(rev))
+            fcf_margin = float(sum(margins) / len(margins)) if margins else None
             return fcf, fcf_margin
-        except:
+        except Exception:
             return None, None
 
     def _score_fcf(self, fcf: Optional[float], fcf_margin: Optional[float]) -> float:
@@ -577,11 +788,13 @@ class EquityScanner:
                 "ev_ebitda": fmt_x(stock.get("ev_ebitda")),
             },
             "momentum": {
-                "price_vs_ma200_pct": f"{stock.get('price_vs_ma200_pct', 0):+.1f}%",
-                "rs_vs_spy_6m": f"{stock.get('rs_vs_spy_6m', 0):+.1f}%",
+                "price_vs_ma200_pct": f"{stock.get('price_vs_ma200_pct') or 0:+.1f}%",
+                "rs_vs_spy_6m": f"{stock.get('rs_vs_spy_6m') or 0:+.1f}%",
             },
             "scores": {
                 "moat": stock.get("moat_score"),
+                "financial": stock.get("financial_score"),
+                "structural": stock.get("structural_score"),
                 "valuation": stock.get("valuation_score"),
                 "momentum": stock.get("momentum_score"),
                 "final": stock.get("final_score"),
@@ -593,4 +806,16 @@ class EquityScanner:
                 "fcf_score": stock.get("fcf_score"),
                 "balance_sheet_score": stock.get("bs_score"),
             },
+            "structural": {
+                "parts": stock.get("structural_parts"),
+                "basis": stock.get("structural_basis"),
+                "rated": stock.get("structural_rated"),
+                "note": "Structural scores are curated judgment, not computed from filings.",
+            },
+            "currency": {
+                "financial": stock.get("financial_currency"),
+                "fx_rate_to_trading": stock.get("fx_rate"),
+            },
+            "data_source": stock.get("data_source"),
+            "data_years": stock.get("data_years"),
         }
