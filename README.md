@@ -4,6 +4,24 @@ A stock screening service + web app that identifies high-quality stock buying op
 
 **Web app:** `app/index.html` (Robinhood-style UI, Qualtrim-style depth) reads `app/data/scan.json`. Generate it with `python scripts/generate_app_data.py --tickers ASML,TSM,ADBE,INTU,V,NVDA`, then serve the `app/` folder (`python -m http.server 8000`). Full deploy steps for macOS and Windows 11: [`DEPLOY.md`](DEPLOY.md).
 
+## Top 3 Suggestions — 3 December 2026
+
+Prices are intraday, as of 1:53 PM ET on 3 December 2026 — the market was still open, so these are not closing prices.
+
+| Rank | Ticker | Name | Price (Dec 3, intraday) | Prev. close (Dec 2) | Day change | Wide Moat |
+|---|---|---|---|---|---|---|
+| 1 | TSM | Taiwan Semiconductor | $375.43 | $370.61 | +$4.82 (+1.30%) | 88.1 (51.1 financial / 37 structural) |
+| 2 | AMZN | Amazon.com | $258.40 | $262.47 | −$4.07 (−1.55%) | Structural 32/40; full moat score not in the latest 6-ticker run |
+| 3 | GOOGL | Alphabet (Class A) | $291.23 | $291.63 | −$0.40 (−0.14%) | Structural 33/40; full moat score not in the latest 6-ticker run |
+
+Why these three, in one line each (from `structural_ratings.json`):
+
+- **TSM** — Makes ~90% of leading-edge chips and a majority of all foundry output. Customers cannot move a leading-edge design to another fab quickly; fabs cost tens of billions.
+- **AMZN** — AWS scale + Prime/logistics network; retail is low-margin and competitive, cloud is the moat.
+- **GOOGL** — Search monopoly-scale share + YouTube + Android distribution; AI search is the open threat.
+
+> ⚠️ Not investment advice. Scores are a screening signal, not a recommendation — always do your own due diligence.
+
 ## What It Does
 
 Screens the top ~100 companies by market cap and ranks them by the
